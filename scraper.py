@@ -7,6 +7,7 @@ import warnings
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
+from datetime import datetime, timezone
 
 SCRIPT_START = time.perf_counter()
 
@@ -75,6 +76,37 @@ DISPLAY_NAMES = {
 
 
 STANDINGS_URL = "http://www.chiphoward.com/ContestStandings.aspx"
+CACHED_STANDINGS_URL = "https://chip-howard-standings.pages.dev/standings.json"
+MAX_CACHE_AGE_HOURS = 7
+
+
+def load_cached_standings():
+    response = SESSION.get(CACHED_STANDINGS_URL, timeout=8,
+                           headers={"Cache-Control": "no-cache"})
+    response.raise_for_status()
+    data = response.json()
+    updated = datetime.fromisoformat(data["last_updated"].replace("Z", "+00:00"))
+    age = (datetime.now(timezone.utc) - updated).total_seconds() / 3600
+    if not -0.1 <= age <= MAX_CACHE_AGE_HOURS:
+        raise ValueError(f"Cache timestamp outside allowed range ({age:.2f} hours)")
+    week = data["latest_week"]
+    if type(week) is not int or not 1 <= week <= 60:
+        raise ValueError("Invalid latest week")
+    people = data["participants"]
+    if not people or len(people) != data["participant_count"]:
+        raise ValueError("Invalid participant count")
+    entries = {}
+    for person in people:
+        name = person["name"]
+        entry = person["weeks"][str(week)]["entry_id"]
+        if entry is not None and not re.fullmatch(r"[0-9]+", str(entry)):
+            raise ValueError("Invalid entry ID")
+        entries.setdefault(name, {"week": week, "entry_id": str(entry) if entry else ""})
+    if not any(entries.get(name, {}).get("entry_id") for name in PEOPLE):
+        raise ValueError("No current-week entries for tracked participants")
+    print(f"Cached standings: {data['year']} W{week}, age {age:.2f} hours", flush=True)
+    return entries
+
 
 
 # ============================================================
@@ -298,6 +330,9 @@ def build_standings_index(soup):
 
 
 def find_latest_entry(standings_index, person):
+
+    if isinstance(standings_index, dict):
+        return standings_index.get(person)
 
     for table_info in standings_index:
 
@@ -601,40 +636,22 @@ print()
 # GET LIVE STANDINGS
 # ============================================================
 
-print(
-    "Getting live standings page..."
-)
-
-standings_html = get_page(
-    STANDINGS_URL
-)
-
-print(
-    "Live standings loaded."
-)
-
-print()
-
-
 start = time.perf_counter()
+try:
+    print("Getting cached standings from Cloudflare...", flush=True)
+    standings_index = load_cached_standings()
+    print("Cached standings loaded. Newer official weeks may not yet be synchronized.", flush=True)
+except Exception as error:
+    print(f"Cache unavailable: {error}. Falling back to live standings.", flush=True)
+    standings_html = get_page(STANDINGS_URL)
+    standings_soup = BeautifulSoup(
+        standings_html, "html.parser", parse_only=SoupStrainer("table")
+    )
+    standings_index = build_standings_index(standings_soup)
+    if not standings_index:
+        raise RuntimeError("No valid live standings found")
 
-standings_soup = BeautifulSoup(
-    standings_html,
-    "html.parser",
-    parse_only=SoupStrainer("table")
-)
-
-# Read the standings tables once, up front, so each person's lookup
-# afterwards is instant.
-standings_index = build_standings_index(
-    standings_soup
-)
-
-print(
-    f"[PERFORMANCE] Standings parsing and indexing: "
-    f"{time.perf_counter() - start:.2f}s",
-    flush=True
-)
+print(f"[PERFORMANCE] Standings retrieval and indexing: {time.perf_counter() - start:.2f}s", flush=True)
 
 
 # ============================================================
