@@ -7,6 +7,7 @@ import warnings
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
+import argparse
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -81,6 +82,25 @@ CACHED_STANDINGS_URL = "https://chip-howard-standings.pages.dev/standings.json"
 MAX_CACHE_AGE_HOURS = 168
 CENTRAL = ZoneInfo("America/Chicago")
 REFRESH_GRACE_MINUTES = 10
+# Known 2026 contest deadline: Week 14, Friday December 4, 5 PM CT.
+# Automatic mode assumes subsequent weeks follow the same weekly cadence.
+# Use --week for holiday, bowl or other irregular deadlines.
+WEEK_14_DEADLINE = datetime(2026, 12, 4, 17, 0, tzinfo=CENTRAL)
+
+
+def expected_week(now):
+    local = now.astimezone(CENTRAL)
+    if local.year != 2026:
+        raise ValueError("Automatic calendar is configured for 2026 only. Select a week manually.")
+    days = (local.date() - WEEK_14_DEADLINE.date()).days
+    weeks = days // 7
+    deadline = WEEK_14_DEADLINE + timedelta(weeks=weeks)
+    return max(1, 14 + weeks - (local < deadline))
+
+
+def has_week_entries(index, week):
+    return any(info and info["week"] == week and info["entry_id"]
+               for info in (find_latest_entry(index, person) for person in PEOPLE))
 
 
 def latest_expected_refresh(now):
@@ -98,7 +118,7 @@ def latest_expected_refresh(now):
     raise RuntimeError("Unable to determine expected refresh")
 
 
-def load_cached_standings():
+def load_cached_standings(target_week):
     response = SESSION.get(CACHED_STANDINGS_URL, timeout=8,
                            headers={"Cache-Control": "no-cache"})
     response.raise_for_status()
@@ -111,6 +131,8 @@ def load_cached_standings():
     week = data["latest_week"]
     if type(week) is not int or not 1 <= week <= 60:
         raise ValueError("Invalid latest week")
+    if week != target_week:
+        raise ValueError(f"Cache contains W{week}; expected W{target_week}")
     people = data["participants"]
     if not people or len(people) != data["participant_count"]:
         raise ValueError("Invalid participant count")
@@ -663,10 +685,19 @@ print()
 # GET LIVE STANDINGS
 # ============================================================
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--week", type=int, choices=range(1, 61))
+args = parser.parse_args()
+try:
+    target_week = args.week if args.week is not None else expected_week(datetime.now(timezone.utc))
+except ValueError as error:
+    print(f"[WAITING] {error}", flush=True)
+    raise SystemExit(0)
+print(f"Expected week: W{target_week}", flush=True)
 start = time.perf_counter()
 try:
     print("Getting cached standings from Cloudflare...", flush=True)
-    standings_index = load_cached_standings()
+    standings_index = load_cached_standings(target_week)
     print("Cached standings loaded. Newer official weeks may not yet be synchronized.", flush=True)
 except Exception as error:
     print(f"Cache unavailable: {error}. Falling back to live standings.", flush=True)
@@ -677,6 +708,10 @@ except Exception as error:
     standings_index = build_standings_index(standings_soup)
     if not standings_index:
         raise RuntimeError("No valid live standings found")
+
+if not has_week_entries(standings_index, target_week):
+    print(f"[WAITING] Week {target_week} picks are not available in the latest official standings. No picks copied.", flush=True)
+    raise SystemExit(0)
 
 print(f"[PERFORMANCE] Standings retrieval and indexing: {time.perf_counter() - start:.2f}s", flush=True)
 
@@ -706,6 +741,7 @@ def prepare_person(person):
 
         if (
             not entry_info
+            or entry_info["week"] != target_week
             or not entry_info["entry_id"]
         ):
 
