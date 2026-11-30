@@ -126,3 +126,504 @@ HTML = """
         disabled
     >
         Copy for Google Sheets
+    </button>
+
+
+    <script>
+
+
+        async function runScraper() {
+
+            const runButton =
+                document.getElementById("runButton");
+
+            const copyButton =
+                document.getElementById("copyButton");
+
+            const output =
+                document.getElementById("output");
+
+            const status =
+                document.getElementById("status");
+
+
+            runButton.disabled = true;
+
+            copyButton.disabled = true;
+
+            output.value = "";
+
+            status.textContent =
+                "Running scraper...";
+
+
+            try {
+
+                const response =
+                    await fetch("/run");
+
+
+                const data =
+                    await response.json();
+
+
+                if (!response.ok) {
+
+                    throw new Error(
+                        data.error ||
+                        "Something went wrong."
+                    );
+
+                }
+
+
+                output.value =
+                    data.clipboard;
+
+
+                copyButton.disabled =
+                    false;
+
+
+                status.textContent =
+                    "Latest picks loaded!";
+
+            }
+
+
+            catch (error) {
+
+                status.textContent =
+                    "Error: " +
+                    error.message;
+
+            }
+
+
+            finally {
+
+                runButton.disabled =
+                    false;
+
+            }
+
+        }
+
+
+
+        function escapeHtml(text) {
+
+            return String(text)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+
+        }
+
+
+
+        function buildGoogleSheetsHtml(tsv) {
+
+            const rows =
+                tsv
+                    .split("\\n")
+                    .map(
+                        row => row.split("\\t")
+                    );
+
+
+            let html = `
+                <table
+                    style="
+                        border-collapse: collapse;
+                        border-spacing: 0;
+                        width: auto;
+                        vertical-align: middle;
+                    "
+                >
+            `;
+
+
+            rows.forEach(
+                (row, rowIndex) => {
+
+                    html += `
+                        <tr
+                            style="
+                                vertical-align: middle;
+                            "
+                        >
+                    `;
+
+
+                    /*
+                     * TIEBREAKER ROW
+                     *
+                     * Every tiebreaker is its own cell.
+                     */
+
+                    if (rowIndex === 0) {
+
+                        row.forEach(cell => {
+
+                            html += `
+                                <td
+                                    style="
+                                        text-align: center;
+                                        vertical-align: middle;
+                                        border: 1px solid #000000;
+                                        box-sizing: border-box;
+                                    "
+                                >
+                                    ${escapeHtml(
+                                        cell || ""
+                                    )}
+                                </td>
+                            `;
+
+                        });
+
+                    }
+
+
+                    /*
+                     * PICK ROWS
+                     *
+                     * Each pick spans two columns.
+                     */
+
+                    else {
+
+                        for (
+                            let i = 0;
+                            i < row.length;
+                            i += 2
+                        ) {
+
+                            const pick =
+                                row[i] || "";
+
+
+                            html += `
+                                <td
+                                    colspan="2"
+                                    style="
+                                        text-align: center;
+                                        vertical-align: middle;
+                                        border: 1px solid #000000;
+                                        box-sizing: border-box;
+                                    "
+                                >
+                                    ${escapeHtml(
+                                        pick
+                                    )}
+                                </td>
+                            `;
+
+                        }
+
+                    }
+
+
+                    html += "</tr>";
+
+                }
+            );
+
+
+            html += "</table>";
+
+
+            return html;
+
+        }
+
+
+
+        async function copyPicks() {
+
+            const output =
+                document.getElementById("output");
+
+            const status =
+                document.getElementById("status");
+
+
+            const tsv =
+                output.value;
+
+
+            const html =
+                buildGoogleSheetsHtml(tsv);
+
+
+            if (
+                navigator.clipboard &&
+                window.ClipboardItem
+            ) {
+
+                try {
+
+                    const htmlBlob =
+                        new Blob(
+                            [html],
+                            {
+                                type: "text/html"
+                            }
+                        );
+
+
+                    const textBlob =
+                        new Blob(
+                            [tsv],
+                            {
+                                type: "text/plain"
+                            }
+                        );
+
+
+                    const clipboardItem =
+                        new ClipboardItem({
+                            "text/html": htmlBlob,
+                            "text/plain": textBlob
+                        });
+
+
+                    await navigator.clipboard.write([
+                        clipboardItem
+                    ]);
+
+
+                    status.textContent =
+                        "Copied! Paste into the first tiebreaker cell.";
+
+                    return;
+
+                }
+
+
+                catch (error) {
+
+                }
+
+            }
+
+
+
+            /*
+             * Safari fallback.
+             */
+
+            try {
+
+                const temporary =
+                    document.createElement("div");
+
+
+                temporary.contentEditable =
+                    "true";
+
+
+                temporary.style.position =
+                    "fixed";
+
+                temporary.style.left =
+                    "-9999px";
+
+                temporary.style.top =
+                    "0";
+
+
+                temporary.innerHTML =
+                    html;
+
+
+                document.body.appendChild(
+                    temporary
+                );
+
+
+                const range =
+                    document.createRange();
+
+
+                range.selectNodeContents(
+                    temporary
+                );
+
+
+                const selection =
+                    window.getSelection();
+
+
+                selection.removeAllRanges();
+
+
+                selection.addRange(
+                    range
+                );
+
+
+                document.execCommand(
+                    "copy"
+                );
+
+
+                selection.removeAllRanges();
+
+
+                document.body.removeChild(
+                    temporary
+                );
+
+
+                status.textContent =
+                    "Copied! Paste into the first tiebreaker cell.";
+
+            }
+
+
+            catch (error) {
+
+                try {
+
+                    await navigator.clipboard.writeText(
+                        tsv
+                    );
+
+
+                    status.textContent =
+                        "Copied! Paste into the first tiebreaker cell.";
+
+                }
+
+
+                catch (finalError) {
+
+                    status.textContent =
+                        "Copy failed. Please select the text manually.";
+
+                }
+
+            }
+
+        }
+
+    </script>
+
+
+</body>
+
+</html>
+"""
+
+
+@app.route("/")
+def home():
+
+    return render_template_string(
+        HTML
+    )
+
+
+@app.route("/run")
+def run_scraper():
+
+    try:
+
+        scraper_path = os.path.join(
+            os.path.dirname(
+                os.path.abspath(__file__)
+            ),
+            "scraper.py"
+        )
+
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                scraper_path
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120
+        )
+
+
+        for line in result.stdout.splitlines():
+
+            if line.startswith("[PERFORMANCE]"):
+
+                print(line, flush=True)
+
+
+        if result.returncode != 0:
+
+            return jsonify({
+                "error":
+                    result.stderr or
+                    "Scraper failed."
+            }), 500
+
+
+        stdout = result.stdout
+
+
+        start_marker = "=== CLIPBOARD_DATA_START ==="
+
+        end_marker = "=== CLIPBOARD_DATA_END ==="
+
+
+        start = stdout.find(
+            start_marker
+        )
+
+
+        end = stdout.find(
+            end_marker
+        )
+
+
+        if start == -1 or end == -1:
+
+            return jsonify({
+                "error":
+                    "Could not find scraper output."
+            }), 500
+
+
+        start += len(
+            start_marker
+        )
+
+
+        clipboard_data = stdout[start:end].strip()
+
+
+        return jsonify({
+            "clipboard":
+                clipboard_data
+        })
+
+
+    except subprocess.TimeoutExpired:
+
+        return jsonify({
+            "error":
+                "The scraper took too long to finish."
+        }), 500
+
+
+    except Exception as e:
+
+        return jsonify({
+            "error":
+                str(e)
+        }), 500
+
+
+if __name__ == "__main__":
+
+    app.run()
