@@ -104,7 +104,7 @@ HTML = """
 
     <label for="expectedWeek">Expected week:</label>
     <select id="expectedWeek" style="padding:8px; margin:8px;">
-        <option value="">Automatic (2026)</option>
+        <option value="">Automatic (latest season)</option>
         {% for week in range(1, 61) %}
         <option value="{{ week }}">Week {{ week }}</option>
         {% endfor %}
@@ -198,7 +198,7 @@ HTML = """
 
 
                 status.textContent =
-                    "Latest picks loaded!";
+                    data.selected ? "Latest picks loaded: " + data.selected : "Latest picks loaded!";
 
             }
 
@@ -569,7 +569,7 @@ def run_scraper():
 
         for line in result.stdout.splitlines():
 
-            if line.startswith(("[PERFORMANCE]", "Expected week:", "Cached standings:", "Last standings synchronization:", "Cache unavailable:", "WARNING:", "[WAITING]")):
+            if line.startswith(("[PERFORMANCE]", "Expected week:", "Selected picks:", "Cached standings:", "Last standings synchronization:", "Cache unavailable:", "WARNING:", "[WAITING]")):
 
                 print(line, flush=True)
 
@@ -617,12 +617,12 @@ def run_scraper():
         )
 
 
-        clipboard_data = stdout[start:end].strip()
+        clipboard_data = stdout[start:end].strip("\r\n")
 
 
         return jsonify({
-            "clipboard":
-                clipboard_data
+            "clipboard": clipboard_data,
+            "selected": next((line[len("Selected picks: "):] for line in stdout.splitlines() if line.startswith("Selected picks: ")), "")
         })
 
 
