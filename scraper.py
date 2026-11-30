@@ -82,20 +82,22 @@ CACHED_STANDINGS_URL = "https://chip-howard-standings.pages.dev/standings.json"
 MAX_CACHE_AGE_HOURS = 168
 CENTRAL = ZoneInfo("America/Chicago")
 REFRESH_GRACE_MINUTES = 10
-# Known 2026 contest deadline: Week 14, Friday December 4, 5 PM CT.
-# Automatic mode assumes subsequent weeks follow the same weekly cadence.
-# Use --week for holiday, bowl or other irregular deadlines.
-WEEK_14_DEADLINE = datetime(2026, 12, 4, 17, 0, tzinfo=CENTRAL)
+# Estimated regular season: Week 1 is the Friday before Labor Day.
+# Bowl/holiday deadlines may differ; manual override remains latest-week only.
+def season_calendar(now):
+    local = now.astimezone(CENTRAL)
+    year = local.year if local.month >= 8 else local.year - 1
+    september = datetime(year, 9, 1, 17, tzinfo=CENTRAL)
+    labor_day = september + timedelta(days=(-september.weekday()) % 7)
+    first = labor_day - timedelta(days=3)
+    week = (local.date() - first.date()).days // 7 + 1
+    if local < first + timedelta(weeks=week-1):
+        week -= 1
+    return year, week
 
 
 def expected_week(now):
-    local = now.astimezone(CENTRAL)
-    if local.year != 2026:
-        raise ValueError("Automatic calendar is configured for 2026 only. Select a week manually.")
-    days = (local.date() - WEEK_14_DEADLINE.date()).days
-    weeks = days // 7
-    deadline = WEEK_14_DEADLINE + timedelta(weeks=weeks)
-    return max(1, 14 + weeks - (local < deadline))
+    return season_calendar(now)[1]
 
 
 def has_week_entries(index, week):
@@ -108,17 +110,20 @@ def latest_expected_refresh(now):
     cutoff = local - timedelta(minutes=REFRESH_GRACE_MINUTES)
     for offset in range(8):
         day = cutoff.date() - timedelta(days=offset)
-        if day.weekday() not in (3, 4):
+        if day.weekday() < 3:
+            times = [(11, 1), (17, 1)]
+        elif day.weekday() < 5:
+            times = [(h, 1) for h in range(9, 17)] + [(16, m) for m in (45, 50, 55)] + [(17, m) for m in (0, 5, 10, 15)] + [(18, 1)]
+        else:
             continue
-        for hour in (17, 11):
-            scheduled = datetime(day.year, day.month, day.day, hour, 1,
-                                 tzinfo=CENTRAL)
+        for hour, minute in sorted(times, reverse=True):
+            scheduled = datetime(day.year, day.month, day.day, hour, minute, tzinfo=CENTRAL)
             if scheduled <= cutoff:
                 return scheduled.astimezone(timezone.utc)
     raise RuntimeError("Unable to determine expected refresh")
 
 
-def load_cached_standings(target_week):
+def load_cached_standings(target_week, season, manual=False):
     response = SESSION.get(CACHED_STANDINGS_URL, timeout=8,
                            headers={"Cache-Control": "no-cache"})
     response.raise_for_status()
@@ -131,7 +136,9 @@ def load_cached_standings(target_week):
     week = data["latest_week"]
     if type(week) is not int or not 1 <= week <= 60:
         raise ValueError("Invalid latest week")
-    if week != target_week:
+    if data["year"] != season:
+        raise ValueError(f"Cache season {data['year']}; expected {season}")
+    if (manual and week != target_week) or (not manual and week < target_week):
         raise ValueError(f"Cache contains W{week}; expected W{target_week}")
     people = data["participants"]
     if not people or len(people) != data["participant_count"]:
@@ -688,30 +695,43 @@ print()
 parser = argparse.ArgumentParser()
 parser.add_argument("--week", type=int, choices=range(1, 61))
 args = parser.parse_args()
-try:
-    target_week = args.week if args.week is not None else expected_week(datetime.now(timezone.utc))
-except ValueError as error:
-    print(f"[WAITING] {error}", flush=True)
+now = datetime.now(timezone.utc)
+season, estimated_week = season_calendar(now)
+manual = args.week is not None
+# Regular season estimates stop at Week 15; January bowl deadlines are irregular.
+if not manual and (now.astimezone(CENTRAL).month in range(2, 8) or estimated_week < 1):
+    print("[WAITING] Outside the estimated contest season. Select the latest week manually if picks are available.", flush=True)
     raise SystemExit(0)
-print(f"Expected week: W{target_week}", flush=True)
+target_week = args.week if manual else min(estimated_week, 15)
+print(f"Expected week: W{target_week} (season {season}; {'manual' if manual else 'estimated'})", flush=True)
 start = time.perf_counter()
 try:
     print("Getting cached standings from Cloudflare...", flush=True)
-    standings_index = load_cached_standings(target_week)
+    standings_index = load_cached_standings(target_week, season, manual)
+    latest_week = max(info["week"] for info in standings_index.values())
     print("Cached standings loaded. Newer official weeks may not yet be synchronized.", flush=True)
 except Exception as error:
     print(f"Cache unavailable: {error}. Falling back to live standings.", flush=True)
     standings_html = get_page(STANDINGS_URL)
-    standings_soup = BeautifulSoup(
-        standings_html, "html.parser", parse_only=SoupStrainer("table")
-    )
-    standings_index = build_standings_index(standings_soup)
+    standings_soup = BeautifulSoup(standings_html, "html.parser")
+    title = standings_soup.find(id="ctl00_main_lblTitle")
+    match = re.search(r"\b20\d{2}\b", title.get_text(strip=True)) if title else None
+    if not match:
+        raise RuntimeError("No valid live contest season found")
+    if int(match.group()) != season:
+        print(f"[WAITING] Official standings are for season {match.group()}, not {season}. No picks copied.", flush=True)
+        raise SystemExit(0)
+    table = standings_soup.find("table", id="ctl00_main_tbl")
+    standings_index = build_standings_index(BeautifulSoup(str(table), "html.parser")) if table else []
     if not standings_index:
         raise RuntimeError("No valid live standings found")
+    latest_week = max(info["latest_week"] for info in standings_index)
 
-if not has_week_entries(standings_index, target_week):
-    print(f"[WAITING] Week {target_week} picks are not available in the latest official standings. No picks copied.", flush=True)
+if (manual and latest_week != target_week) or (not manual and latest_week < target_week) or not has_week_entries(standings_index, latest_week):
+    print(f"[WAITING] Season {season}, Week {target_week} picks are not available as the latest official picks. No picks copied.", flush=True)
     raise SystemExit(0)
+target_week = latest_week
+print(f"Selected picks: {season} W{target_week}", flush=True)
 
 print(f"[PERFORMANCE] Standings retrieval and indexing: {time.perf_counter() - start:.2f}s", flush=True)
 
@@ -918,6 +938,9 @@ print()
 # ============================================================
 # BUILD GOOGLE SHEETS TABLE
 # ============================================================
+
+if not any(result["picks"] for result in results):
+    raise RuntimeError("No picks could be parsed from the latest entries. No picks copied.")
 
 output_rows = []
 
