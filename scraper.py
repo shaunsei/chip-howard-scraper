@@ -6,6 +6,9 @@ import subprocess
 import warnings
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+
+SCRIPT_START = time.perf_counter()
 
 # Hide the harmless urllib3 LibreSSL warning
 warnings.filterwarnings("ignore", message=".*LibreSSL.*")
@@ -97,14 +100,25 @@ SESSION.mount(
 
 def get_page(url):
 
-    response = SESSION.get(
-        url,
-        timeout=60
-    )
+    start = time.perf_counter()
 
-    response.raise_for_status()
+    try:
+        response = SESSION.get(
+            url,
+            timeout=60
+        )
 
-    return response.text
+        response.raise_for_status()
+
+        return response.text
+
+    finally:
+        elapsed = time.perf_counter() - start
+
+        print(
+            f"[PERFORMANCE] Download: {elapsed:.2f}s | {url}",
+            flush=True
+        )
 
 
 # ============================================================
@@ -602,6 +616,8 @@ print(
 print()
 
 
+start = time.perf_counter()
+
 standings_soup = BeautifulSoup(
     standings_html,
     "html.parser",
@@ -612,6 +628,12 @@ standings_soup = BeautifulSoup(
 # afterwards is instant.
 standings_index = build_standings_index(
     standings_soup
+)
+
+print(
+    f"[PERFORMANCE] Standings parsing and indexing: "
+    f"{time.perf_counter() - start:.2f}s",
+    flush=True
 )
 
 
@@ -679,7 +701,16 @@ def prepare_person(person):
         )
 
         entry_html = get_page(entry_url)
+
+        start = time.perf_counter()
+
         parsed = parse_entry(entry_html)
+
+        print(
+            f"[PERFORMANCE] Parsing {DISPLAY_NAMES[person]}: "
+            f"{time.perf_counter() - start:.3f}s",
+            flush=True
+        )
 
         tiebreaker_1 = parsed["tiebreaker_1"]
         tiebreaker_2 = parsed["tiebreaker_2"]
@@ -728,6 +759,8 @@ print(
 )
 print()
 
+entries_start = time.perf_counter()
+
 with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
 
     future_to_person = {
@@ -755,6 +788,12 @@ with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             )
 
         results.append(result)
+
+print(
+    f"[PERFORMANCE] All entries completed: "
+    f"{time.perf_counter() - entries_start:.2f}s",
+    flush=True
+)
 
 print()
 
@@ -1001,3 +1040,10 @@ if missing:
         )
 
     print()
+
+
+print(
+    f"[PERFORMANCE] TOTAL EXECUTION TIME: "
+    f"{time.perf_counter() - SCRIPT_START:.2f}s",
+    flush=True
+)
