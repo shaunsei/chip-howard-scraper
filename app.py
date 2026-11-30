@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, request
 import subprocess
 import sys
 import os
@@ -102,6 +102,13 @@ HTML = """
     <h1>Chip Howard Picks</h1>
 
 
+    <label for="expectedWeek">Expected week:</label>
+    <select id="expectedWeek" style="padding:8px; margin:8px;">
+        <option value="">Automatic (2026)</option>
+        {% for week in range(1, 61) %}
+        <option value="{{ week }}">Week {{ week }}</option>
+        {% endfor %}
+    </select>
     <button
         id="runButton"
         onclick="runScraper()"
@@ -160,7 +167,7 @@ HTML = """
             try {
 
                 const response =
-                    await fetch("/run");
+                    await fetch("/run?week=" + encodeURIComponent(document.getElementById("expectedWeek").value));
 
 
                 const data =
@@ -176,6 +183,11 @@ HTML = """
 
                 }
 
+
+                if (data.waiting) {
+                    status.textContent = data.waiting;
+                    return;
+                }
 
                 output.value =
                     data.clipboard;
@@ -541,11 +553,14 @@ def run_scraper():
         )
 
 
+        week = request.args.get("week", "")
+        command = [sys.executable, scraper_path]
+        if week:
+            if not week.isascii() or not week.isdigit() or len(week) > 2 or not 1 <= int(week) <= 60:
+                return jsonify({"error": "Invalid week."}), 400
+            command.extend(["--week", week])
         result = subprocess.run(
-            [
-                sys.executable,
-                scraper_path
-            ],
+            command,
             capture_output=True,
             text=True,
             timeout=120
@@ -554,7 +569,7 @@ def run_scraper():
 
         for line in result.stdout.splitlines():
 
-            if line.startswith("[PERFORMANCE]"):
+            if line.startswith(("[PERFORMANCE]", "Expected week:", "Cached standings:", "Last standings synchronization:", "Cache unavailable:", "WARNING:", "[WAITING]")):
 
                 print(line, flush=True)
 
@@ -569,6 +584,9 @@ def run_scraper():
 
 
         stdout = result.stdout
+        for line in stdout.splitlines():
+            if line.startswith("[WAITING] "):
+                return jsonify({"waiting": line[len("[WAITING] "):]})
 
 
         start_marker = "=== CLIPBOARD_DATA_START ==="
