@@ -7,7 +7,8 @@ import warnings
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 SCRIPT_START = time.perf_counter()
 
@@ -77,7 +78,24 @@ DISPLAY_NAMES = {
 
 STANDINGS_URL = "http://www.chiphoward.com/ContestStandings.aspx"
 CACHED_STANDINGS_URL = "https://chip-howard-standings.pages.dev/standings.json"
-MAX_CACHE_AGE_HOURS = 7
+MAX_CACHE_AGE_HOURS = 168
+CENTRAL = ZoneInfo("America/Chicago")
+REFRESH_GRACE_MINUTES = 10
+
+
+def latest_expected_refresh(now):
+    local = now.astimezone(CENTRAL)
+    cutoff = local - timedelta(minutes=REFRESH_GRACE_MINUTES)
+    for offset in range(8):
+        day = cutoff.date() - timedelta(days=offset)
+        if day.weekday() not in (3, 4):
+            continue
+        for hour in (17, 11):
+            scheduled = datetime(day.year, day.month, day.day, hour, 1,
+                                 tzinfo=CENTRAL)
+            if scheduled <= cutoff:
+                return scheduled.astimezone(timezone.utc)
+    raise RuntimeError("Unable to determine expected refresh")
 
 
 def load_cached_standings():
@@ -86,7 +104,8 @@ def load_cached_standings():
     response.raise_for_status()
     data = response.json()
     updated = datetime.fromisoformat(data["last_updated"].replace("Z", "+00:00"))
-    age = (datetime.now(timezone.utc) - updated).total_seconds() / 3600
+    now = datetime.now(timezone.utc)
+    age = (now - updated).total_seconds() / 3600
     if not -0.1 <= age <= MAX_CACHE_AGE_HOURS:
         raise ValueError(f"Cache timestamp outside allowed range ({age:.2f} hours)")
     week = data["latest_week"]
@@ -105,6 +124,14 @@ def load_cached_standings():
     if not any(entries.get(name, {}).get("entry_id") for name in PEOPLE):
         raise ValueError("No current-week entries for tracked participants")
     print(f"Cached standings: {data['year']} W{week}, age {age:.2f} hours", flush=True)
+    print("Last standings synchronization: " +
+          updated.astimezone(CENTRAL).strftime("%Y-%m-%d %I:%M %p %Z"), flush=True)
+    expected = latest_expected_refresh(now)
+    if updated < expected:
+        print("WARNING: Expected standings refresh at " +
+              expected.astimezone(CENTRAL).strftime("%Y-%m-%d %I:%M %p %Z") +
+              " has not appeared in the cache. Checking live standings.", flush=True)
+        raise ValueError("Expected scheduled refresh missing")
     return entries
 
 
