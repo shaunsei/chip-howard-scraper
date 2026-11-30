@@ -79,7 +79,7 @@ STANDINGS_URL = "http://www.chiphoward.com/ContestStandings.aspx"
 # ============================================================
 
 # Number of entry pages downloaded at the same time.
-MAX_WORKERS = 5
+MAX_WORKERS = 10
 
 # One shared session = connections to the site are kept open and
 # reused instead of doing a brand-new connection for every request.
